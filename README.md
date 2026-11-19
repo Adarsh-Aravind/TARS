@@ -1,15 +1,14 @@
 # TARS
 
-> A shared repo among us friends to learn by interacting and building together.
+A voice-and-text AI desktop assistant that lives in a small glass bar floating over your screen. Press `Alt + Space` (or say "TARS"), ask for something, and it answers in a streamed reply or takes action on your computer: opening apps and websites, managing files, controlling media and volume, searching the web or driving a browser. It runs on Windows and macOS, with an Electron overlay and a local FastAPI backend.
 
-A lightweight, frameless **AI desktop assistant overlay** that floats over your screen on demand — summoned via a global hotkey (`Alt + Space`). Designed for both **macOS** and **Windows**, powered by a local FastAPI backend and Ollama.
+The personality is modelled on TARS from *Interstellar*, complete with adjustable humour, honesty and verbosity settings ("TARS, humour 60 percent").
 
----
+> TARS is a shared repo among friends, built to learn by building together.
 
-## ✦ What it looks like
+## What it looks like
 
-A single, compact **750 × 68 px** horizontal pill — pure glass, zero chrome. Think Siri meets TARS.
-When the AI replies, the UI seamlessly scales downward to display a conversational response box.
+A compact **750 × 68 px** glass pill with no window chrome. When TARS replies, the window grows downward to show the response.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -17,91 +16,84 @@ When the AI replies, the UI seamlessly scales downward to display a conversation
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Left** — Live telemetry dot + system status labels  
-- **Center** — Transparent command input  
-- **Right** — Voice Input Mic + Backend network bridge  
+- **Left:** status light and label
+- **Centre:** the command input
+- **Right:** microphone and backend connection indicator
 
----
+## Features
 
-## ✦ Features
+- **Streaming replies:** tokens stream from the backend over Server-Sent Events and render as they arrive
+- **Tool calling:** the model can use 21 local tools, including `launch_app`, `open_website`, `web_search`, `fetch_page`, `read_file` / `write_file` / `move_file` / `delete_file` / `find_files`, `set_volume`, `media_control`, `clipboard`, `notify`, `system_info`, `power_control`, `run_shell` and browser automation (`browser_open`, `browser_click`, `browser_type`, `browser_read`) through Playwright
+- **Confirmation for risky actions:** anything destructive, such as deleting files, running shell commands or power actions, asks you to confirm before it runs
+- **Choice of LLM:** Groq, Ollama (fully local), OpenAI or Gemini, set in `Backend/.env`
+- **Local speech recognition:** faster-whisper runs on your machine for the mic button and the "TARS" wake word, so no audio leaves your computer
+- **TARS voice:** spoken replies are synthesised with Kokoro and processed with audio effects to sound like the film's robot
+- **Adjustable personality:** humour, honesty and verbosity are saved between sessions and can be changed by asking
+- **Native glass look:** Windows 11 Acrylic and macOS vibrancy, with a system tray icon instead of a taskbar entry
+- **Shared inference:** friends can point their own TARS at one person's Ollama over Tailscale (see below)
 
-- **Live LLM Streaming (SSE)**: Fully asynchronous Server-Sent Events stream from the FastAPI backend to render tokens in real-time.
-- **Dynamic UI Resizing**: The Electron shell automatically resizes to expand and collapse the reply box based on interaction state.
-- **Tool Execution**: The LLM securely interfaces with your operating system. You can ask it to "Open File Explorer" or "Launch YouTube", and it will autonomously trigger the tool locally and summarize its actions!
-- **System Tray Integration**: Quietly runs in your system tray without cluttering the taskbar.
-- **Voice Input & Wake Word**: Fully **local** Speech-to-Text via faster-whisper — nothing is sent to the cloud. Say "TARS" to wake it, or use the mic button.
-- **Glassmorphism 2.0**: Native Window 11 Acrylic and macOS HUD Vibrancy.
+## Quick start
 
----
+Requirements: Python 3.10+, Node.js 18+, about 4 GB of free RAM and 2 GB of disk, plus either a [Groq API key](https://console.groq.com/keys) or a local [Ollama](https://ollama.com) install.
 
-## ✦ Architecture
+**Windows:** double-click `tars.bat`.
 
-```
-TARS/
-├── frontend/
-│   ├── electron/
-│   │   ├── main.cjs    ← Main process (window, global shortcuts, tray)
-│   │   └── preload.cjs ← Context bridge API for secure IPC
-│   ├── src/
-│   │   └── App.jsx     ← UI, talks to the backend directly via fetch/SSE
-│   └── package.json    ← Vite + React + electron-builder config
-└── Backend/
-    ├── Main.py         ← FastAPI entry point (mounts chat_router + api_router)
-    ├── api/            ← Routes (chat.py = live SSE/audio; router.py = v1 REST/WS)
-    └── services/
-        ├── llm.py      ← AsyncOpenAI integration with Tool Calling engine
-        ├── voice.py    ← Local Whisper wake-word listener
-        └── tools.py    ← OS execution layer (launch_app, set_volume, run_system_command)
-```
-
----
-
-## ✦ Running the Project
-
-### 1. Backend
-Requires `python 3.10+` and `uvicorn`. Ensure you have an Ollama instance running.
+**macOS / Linux:**
 
 ```bash
+chmod +x tars.command   # first time only
+./tars.command
+```
+
+The launcher creates a virtual environment, installs the Python and npm dependencies, downloads Chromium for browser automation, builds the overlay, starts the backend and opens TARS. The first run takes a few minutes; after that it starts in seconds. Then set your LLM provider in `Backend/.env`, which is created on the first run.
+
+See [SETUP.md](SETUP.md) for launcher flags, LLM configuration, macOS permissions, packaging and troubleshooting.
+
+### Running the parts manually
+
+```bash
+# Backend (http://127.0.0.1:8000, loopback only because it can run local commands)
 cd Backend
-python -m venv ../.venv          # first time only
+python -m venv ../.venv
+../.venv/bin/pip install -r requirements.txt   # Windows: ..\.venv\Scripts\pip
+./start_server.sh                               # Windows: start_server.bat
 
-# Windows
-..\.venv\Scripts\pip install -r requirements.txt
-start_server.bat
-
-# macOS / Linux
-../.venv/bin/pip install -r requirements.txt
-./start_server.sh
-```
-*(Runs on http://127.0.0.1:8000 — bound to loopback only, since the assistant can execute local shell commands)*
-
-**macOS only — before first run:**
-- Install PortAudio (`sounddevice` needs it): `brew install portaudio`
-- The first time the backend accesses your mic (wake word / voice input), macOS
-  will prompt for **Microphone** access — grant it to your terminal/Python.
-- Reading the active window title uses `osascript`/System Events, which needs
-  **Accessibility** permission (System Settings → Privacy & Security →
-  Accessibility). Without it that feature degrades gracefully but silently.
-
-### 2. Frontend (Electron)
-Requires `node` and `npm`. The app lives entirely in `frontend/`.
-
-```bash
+# Overlay
 cd frontend
 npm install
 npm run electron
 ```
 
-On Windows/Linux the Electron app also tries to auto-spawn the Python backend
-from the repo `.venv` (falling back to `python` on PATH); if that fails, just
-start the backend manually as above.
-*(Runs in the system tray. Use `Alt + Space` to summon!)*
+Production builds: `npm run dist:win` or `npm run dist:mac` in `frontend/`.
 
-For a production build: `npm run dist:win` or `npm run dist:mac`.
+## Architecture
 
----
+```
+TARS/
+├── tars.bat / tars.command   Platform entry points, both run scripts/launch.py
+├── frontend/
+│   ├── electron/
+│   │   ├── main.cjs          Window, global shortcut, tray, backend auto-start
+│   │   └── preload.cjs       Context bridge for safe IPC
+│   └── src/
+│       ├── App.jsx           Overlay UI, talks to the backend over fetch and SSE
+│       └── components/       Command panel, voice island, audio visualiser
+└── Backend/
+    ├── Main.py               FastAPI entry point
+    ├── api/                  Chat streaming, audio and v1 REST / WebSocket routes
+    ├── middleware/           Error handling and rate limiting
+    ├── db/                   Conversation storage
+    └── services/
+        ├── llm.py            Multi-provider LLM client and tool-calling loop
+        ├── personality.py    Humour, honesty and verbosity settings
+        ├── confirm.py        Confirmation flow for risky tool calls
+        ├── voice.py          Wake-word listener
+        ├── transcription.py  faster-whisper speech-to-text
+        ├── tars_voice.py     Kokoro TTS with the TARS voice effect
+        └── tools/            Tool registry, risk policy and tool implementations
+```
 
-## ✦ Shared Ollama (host PC ↔ friend's Mac)
+## Shared Ollama (host PC ↔ friend's Mac)
 
 Everyone runs their **own** full TARS stack locally, so TARS controls *their*
 machine (apps, volume, voice on their mic). Only the **LLM inference** is shared
@@ -141,7 +133,7 @@ IP (e.g. `192.168.1.20`) instead of the Tailscale one.
 
 ---
 
-## ✦ IPC Event Reference
+## IPC Event Reference
 
 | Channel | Direction | Payload | Description |
 |---|---|---|---|
@@ -155,7 +147,7 @@ IP (e.g. `192.168.1.20`) instead of the Tailscale one.
 
 ---
 
-## ✦ Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Key | Action |
 |---|---|
@@ -167,7 +159,7 @@ IP (e.g. `192.168.1.20`) instead of the Tailscale one.
 
 ---
 
-## ✦ Contributing
+## Contributing
 
 This is a shared learning repo. PRs, experiments, and half-baked ideas are all welcome.  
 Open an issue or push a branch — we figure it out together.
