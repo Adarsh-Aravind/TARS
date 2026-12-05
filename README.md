@@ -32,7 +32,24 @@ A compact **750 × 68 px** glass pill with no window chrome. When TARS replies, 
 - **Native glass look:** Windows 11 Acrylic and macOS vibrancy, with a system tray icon instead of a taskbar entry
 - **Shared inference:** friends can point their own TARS at one person's Ollama over Tailscale (see below)
 
-## Quick start
+## Download (Windows)
+
+**[Download the latest TARS installer](https://github.com/Adarsh-Aravind/TARS/releases/latest)**: get `TARS-Setup-<version>.exe` from the release. The other files there are used by the installer.
+
+1. Run `TARS-Setup-<version>.exe`. It's not code-signed yet, so if Windows SmartScreen warns, click **More info → Run anyway**.
+2. Pick where to install. The default is `%LOCALAPPDATA%\Programs\TARS`; no admin rights are needed.
+3. The installer downloads TARS, then a setup window shows progress while it fetches Python, Ollama, the AI models (qwen3:8b and qwen3-vl:4b-instruct), TARS's voice, the "Hey TARS" wake word and Whisper. That's about **11 GB**, so leave it running; you can keep using your PC.
+4. On first start, TARS asks for your home city, which it uses for weather and briefings.
+5. Say **"Hey TARS"** or press **Alt + Space**.
+
+Requirements: Windows 10/11 64-bit and about 16 GB of free disk. An NVIDIA GPU with 8 GB+ of VRAM is recommended; without one, replies are slower.
+
+- **Interrupted setup?** Start TARS again; it carries on from where it stopped.
+- **Voice ID:** say "learn my voice" so TARS only answers you.
+- **Email and calendar:** add your address and app password to `data\Backend\.env` in the install folder, then restart TARS.
+- **Uninstall:** use *Settings → Apps*. It asks whether to also delete the downloaded models and your data.
+
+## Quick start (from source)
 
 Requirements: Python 3.10+, Node.js 18+, about 4 GB of free RAM and 2 GB of disk, plus either a [Groq API key](https://console.groq.com/keys) or a local [Ollama](https://ollama.com) install.
 
