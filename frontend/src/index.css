@@ -23,7 +23,7 @@
   /* Deliberately light on tint: past ~0.65 alpha the blur stops reading as
      frosted glass and the panel just looks like a dark rectangle stained by
      whatever wallpaper is behind it. */
-  --color-surface: rgba(28, 28, 32, 0.56);
+  --color-surface: rgba(0, 0, 0, 0.62);
   --color-surface-raised: rgba(62, 62, 70, 0.52);
   --color-surface-sunken: rgba(0, 0, 0, 0.26);
 
@@ -72,10 +72,10 @@
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 42%),
     var(--color-surface);
-  /* Heavy blur + brightness lift: real frosted glass scatters light, so the
-     material should read *lighter* than the wallpaper behind it, never darker. */
-  backdrop-filter: blur(64px) saturate(190%) brightness(1.2);
-  -webkit-backdrop-filter: blur(64px) saturate(190%) brightness(1.2);
+  /* Heavy blur, dimmed: black smoked glass, matching the liquid-glass tint
+     (used when WebGL glass isn't available). */
+  backdrop-filter: blur(64px) saturate(160%) brightness(0.7);
+  -webkit-backdrop-filter: blur(64px) saturate(160%) brightness(0.7);
   border: 0.5px solid var(--color-hairline-strong);
   box-shadow:
     0 0 0 0.5px rgba(0, 0, 0, 0.55),            /* crisp edge on any wallpaper */
@@ -231,4 +231,15 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ---------------------------------------------------------------------------
+   LIQUID GLASS — when src/lib/liquidGlass.js is running (WebGL2 available) it
+   draws [data-glass] surfaces' fill, edge highlight and shadow on a canvas.
+   Drop the CSS versions so they don't double up. Without WebGL2 the class is
+   never added and the frosted .glass-panel look above stays.
+   ------------------------------------------------------------------------ */
+.glass-live [data-glass] {
+  border-color: transparent;
+  box-shadow: none;
 }

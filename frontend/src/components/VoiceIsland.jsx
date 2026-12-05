@@ -32,7 +32,12 @@ export default function VoiceIsland({
   // While speaking, echo what TARS is saying; while listening, echo what it
   // heard. Both answer "is this thing working?" without the user needing to
   // open the full panel.
-  const subtitle = mode === 'speaking' ? caption : transcript;
+  // Waiting for you with nothing heard yet: say so, and how to finish.
+  const hint = mode === 'listening' && !transcript;
+  const subtitle =
+    mode === 'speaking' ? caption
+    : hint ? 'Go ahead. Say "thank you" or "bye" when you\'re done.'
+    : transcript;
 
   const accent =
     mode === 'speaking' ? '#0A84FF'
@@ -42,6 +47,9 @@ export default function VoiceIsland({
   return (
     <motion.div
       layout
+      // Liquid glass everywhere except macOS, where the island is solid black
+      // to merge with the notch.
+      data-glass={isMac ? undefined : ''}
       onClick={onClick}
       initial={{ opacity: 0, y: -14, scale: 0.94 }}
       animate={{ opacity: 1, y: isMac ? 0 : 10, scale: 1 }}
@@ -61,7 +69,7 @@ export default function VoiceIsland({
           : {}),
       }}
       className={`${isMac ? '' : 'glass-panel sheen'} relative flex flex-col items-center
-                  overflow-hidden cursor-pointer select-none px-5 py-2.5`}
+                  overflow-hidden cursor-default select-none px-5 py-2.5`}
       title="Click to type instead"
     >
       <div className="flex items-center gap-3.5" style={{ WebkitAppRegion: 'no-drag' }}>

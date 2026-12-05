@@ -120,8 +120,11 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+# Anchored to the repo root: a bare `lib/` also matched frontend/src/lib/,
+# which holds real source (speech, audio engine, tool labels) and was silently
+# never committed.
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -153,6 +156,24 @@ restart_trigger.txt
 
 # TARS runtime personality dials (per-machine)
 Backend/personality.json
+Backend/spotify_token.json
+Backend/memory.json
+Backend/reminders.json
+Backend/voiceprint.json
 
 # IDE directories
 .claude/
+
+# Portable tools and data kept inside the project (not on the system drive)
+/ollama/
+/node/
+/browser-profile/
+/models/
+/voice-samples/
+
+# Installer build and test output
+/.installer-test/
+frontend/release/
+
+# electron-builder resources for the installer (icon, NSIS hooks)
+!frontend/build/

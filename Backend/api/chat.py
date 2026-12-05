@@ -113,6 +113,63 @@ async def confirm_action(request: ConfirmRequest):
     return {"status": "ok", "approved": request.approved}
 
 
+class DuckRequest(BaseModel):
+    on: bool
+
+
+@router.post("/duck")
+async def duck_other_audio(request: DuckRequest):
+    """Lower other apps' volume (YouTube in the browser, music) while TARS
+    talks, or put it back. The overlay re-sends on=true every few seconds
+    while it wants it; see services/ducking.py."""
+    from services import ducking
+
+    return await ducking.set_ducked(request.on)
+
+
+@router.get("/spotify/callback")
+async def spotify_callback(code: str = "", state: str = "", error: str = ""):
+    """Where Spotify sends the browser after the user approves (or declines) TARS."""
+    from fastapi.responses import HTMLResponse
+    from services import spotify
+
+    if error or not code:
+        message, ok = f"Spotify login was cancelled ({error or 'no code'}).", False
+    else:
+        problem = await spotify.finish_login(code, state)
+        message, ok = (problem, False) if problem else ("TARS is connected to Spotify.", True)
+        if ok:
+            asyncio.create_task(spotify.play_remembered())
+    page = (
+        "<!doctype html><meta charset=utf-8><title>TARS</title>"
+        "<body style='background:#0b0b0d;color:#eee;font:16px system-ui;display:grid;"
+        "place-items:center;height:90vh'><div style='text-align:center'>"
+        f"<h2>{'Connected' if ok else 'Not connected'}</h2><p>{message}</p>"
+        "<p style='color:#888'>You can close this tab.</p></div>"
+    )
+    return HTMLResponse(page, status_code=200 if ok else 400)
+
+
+@router.get("/reminders/due")
+async def reminders_due():
+    """Polled by the overlay: reminders that just came due, each with the line
+    TARS should say. A Windows notification goes up as well, in case nobody
+    is near the speakers."""
+    from services import reminders
+    from services.tools.system import notify
+
+    due = reminders.take_due()
+    out = []
+    for item in due:
+        text = reminders.announcement(item)
+        out.append({"id": item["id"], "kind": item["kind"], "text": text})
+        try:
+            await notify(title="TARS", message=text)
+        except Exception as e:
+            logger.debug("Reminder notification failed: %s", e)
+    return {"due": out}
+
+
 @router.post("/reset")
 async def reset_conversation():
     """Clear the overlay session's rolling context."""
@@ -127,7 +184,10 @@ async def tars_tts(text: str):
     """
     try:
         from services.tars_voice import generate_tars_speech
-        wav_bytes = generate_tars_speech(text)
+        # Synthesis is CPU-bound and takes hundreds of milliseconds. Called
+        # directly it blocks the event loop, which stalls the reply's SSE
+        # stream once per spoken sentence.
+        wav_bytes = await asyncio.to_thread(generate_tars_speech, text)
         return Response(content=wav_bytes, media_type="audio/wav")
     except Exception as e:
         logger.error(f"Error generating TARS TTS: {e}", exc_info=True)

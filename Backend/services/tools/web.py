@@ -69,8 +69,8 @@ async def web_search(query: str, count: int = 5) -> Dict[str, Any]:
                 headers={"User-Agent": _UA},
             )
             resp.raise_for_status()
-    except httpx.HTTPError as e:
-        return {"status": "error", "message": f"Search request failed: {e}"}
+    except httpx.HTTPError:
+        return await _fallback_search(query, count)
 
     results: List[Dict[str, str]] = []
     for match in _RESULT_RE.finditer(resp.text):
@@ -88,17 +88,49 @@ async def web_search(query: str, count: int = 5) -> Dict[str, Any]:
             break
 
     if not results:
-        return {
-            "status": "error",
-            "message": "No results parsed. The search page layout may have changed — "
-                       "say you couldn't retrieve results rather than inventing them.",
-        }
+        # DuckDuckGo answers automated searches with a bot check now and then
+        # (and its markup can change). Don't fight it: use sources meant for
+        # programs instead.
+        return await _fallback_search(query, count)
 
     return {
         "status": "success",
         "query": query,
         "results": results,
         "message": f"{len(results)} result(s) for '{query}'.",
+    }
+
+
+async def _fallback_search(query: str, count: int) -> Dict[str, Any]:
+    """Wikipedia for knowledge plus Google News for anything current."""
+    from .info import news_search, wikipedia_search
+
+    results: List[Dict[str, str]] = []
+    try:
+        results += await wikipedia_search(query, limit=min(3, count))
+    except httpx.HTTPError:
+        pass
+    try:
+        for story in await news_search(query, limit=max(2, count - len(results))):
+            results.append({
+                "title": f"{story['headline']} ({story['source']}, {story['published']})",
+                "url": story["link"],
+                "snippet": "",
+            })
+    except Exception:  # feed parse or network error: keep what we have
+        pass
+
+    if not results:
+        return {
+            "status": "error",
+            "message": "Web search is unavailable right now. Say you couldn't look it up "
+                       "rather than guessing. For weather use get_weather; for news, get_news.",
+        }
+    return {
+        "status": "success",
+        "query": query,
+        "results": results[:count],
+        "message": f"{len(results[:count])} result(s) from Wikipedia and Google News.",
     }
 
 

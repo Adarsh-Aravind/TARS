@@ -1,0 +1,120 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TARS setup</title>
+<style>
+  :root { --bg: #0d0e12; --card: #15161c; --line: #262833; --text: #ececf1; --dim: #8d8f9c; --accent: #5b8def; --ok: #4cc38a; --bad: #ef6b6b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; user-select: none; }
+  main { padding: 26px 30px 22px; display: flex; flex-direction: column; height: 100%; }
+  header { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
+  .mark { display: flex; gap: 3px; height: 34px; align-items: stretch; }
+  .mark i { width: 8px; border-radius: 2px; background: #9ea2aa; position: relative; }
+  .mark i:nth-child(2), .mark i:nth-child(3) { margin-top: 3px; }
+  .mark i::after { content: ""; position: absolute; left: 1.5px; right: 1.5px; top: 8px; height: 2px; background: #3c3f46; }
+  .mark i:nth-child(2)::after { background: var(--accent); animation: blink 1.6s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  .sub { color: var(--dim); margin: 2px 0 0; font-size: 12.5px; }
+
+  .overall { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .overall b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .overall span { color: var(--dim); }
+  .bar { height: 10px; border-radius: 6px; background: #22242d; overflow: hidden; position: relative; }
+  .bar > div { height: 100%; width: 0; border-radius: 6px; background: linear-gradient(90deg, #4a7be0, #6fa0ff); transition: width .35s ease; }
+  .bar.small { height: 5px; margin-top: 8px; }
+  .bar.busy > div { width: 35% !important; position: absolute; animation: slide 1.3s ease-in-out infinite; }
+  @keyframes slide { from { left: -35%; } to { left: 100%; } }
+  .done .bar > div { background: var(--ok); }
+
+  .now { margin: 18px 0 14px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .now .label { font-weight: 600; }
+  .now .detail { color: var(--dim); font-size: 12.5px; margin-top: 2px; min-height: 18px; font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  ol { list-style: none; margin: 0; padding: 0; flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; align-content: start; }
+  li { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 12.5px; }
+  li::before { content: ""; width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.5px solid #3a3d49; }
+  li.active { color: var(--text); }
+  li.active::before { border-color: var(--accent); border-top-color: transparent; animation: spin .9s linear infinite; }
+  li.ok { color: #b9bcc6; }
+  li.ok::before { border: 0; background: var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3.5 7.2l2.3 2.3 4.7-4.9' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/14px no-repeat; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .error { display: none; margin-top: 12px; padding: 11px 13px; border-radius: 10px; background: #2a1618; border: 1px solid #5a2a2e; color: #ffd3d3; font-size: 12.5px; }
+  .failed .error { display: block; }
+  footer { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; color: var(--dim); font-size: 12px; }
+  .buttons { display: none; gap: 8px; }
+  .failed .buttons { display: flex; }
+  a.btn { text-decoration: none; padding: 7px 16px; border-radius: 8px; font-weight: 600; color: #fff; background: var(--accent); }
+  a.btn.ghost { background: #2a2c36; color: var(--text); font-weight: 500; }
+</style>
+</head>
+<body>
+<main id="root">
+  <header>
+    <div class="mark"><i></i><i></i><i></i><i></i></div>
+    <div>
+      <h1 id="title">Setting up TARS</h1>
+      <p class="sub" id="sub">Downloading TARS's AI models, voice and speech recognition (about 11 GB). You can keep using your PC.</p>
+    </div>
+  </header>
+
+  <div class="overall"><b id="pct">0%</b><span id="eta">Step 1 of 9</span></div>
+  <div class="bar"><div id="overall"></div></div>
+
+  <div class="now">
+    <div class="label" id="label">Starting...</div>
+    <div class="detail" id="detail"></div>
+    <div class="bar small busy" id="stepbar"><div id="step"></div></div>
+  </div>
+
+  <ol id="steps">
+    <li>Copying TARS</li>
+    <li>Python</li>
+    <li>Python packages</li>
+    <li>Browser automation</li>
+    <li>Ollama</li>
+    <li>AI models (8.5 GB)</li>
+    <li>TARS's voice</li>
+    <li>Voice ID and wake word</li>
+    <li>Speech recognition</li>
+  </ol>
+
+  <div class="error" id="error"></div>
+  <footer>
+    <span id="foot">Setup resumes where it stopped if it's interrupted.</span>
+    <div class="buttons">
+      <a class="btn ghost" href="tars-setup://quit">Close</a>
+      <a class="btn" href="tars-setup://retry">Try again</a>
+    </div>
+  </footer>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  // Called by TARS.exe with the latest state.
+  window.tarsUpdate = (s) => {
+    const root = $('root');
+    root.classList.toggle('failed', !!s.error);
+    root.classList.toggle('done', !!s.done);
+    $('pct').textContent = Math.floor(s.overall) + '%';
+    $('overall').style.width = s.overall + '%';
+    $('eta').textContent = s.done ? 'Done' : `Step ${Math.max(1, s.n)} of ${s.total}`;
+    $('label').textContent = s.done ? 'TARS is ready' : (s.label || 'Starting...');
+    $('detail').textContent = s.done ? "Say 'Hey TARS', or press Alt+Space." : (s.detail || '');
+    const busy = !s.done && !s.error && (s.pct < 0);
+    $('stepbar').classList.toggle('busy', busy);
+    $('step').style.width = (s.done ? 100 : Math.max(0, s.pct)) + '%';
+    [...$('steps').children].forEach((li, i) => {
+      li.className = (s.done || i < s.n - 1) ? 'ok' : (i === s.n - 1 && !s.error ? 'active' : '');
+    });
+    $('error').textContent = s.error ? `Setup stopped: ${s.error} Nothing is lost; trying again carries on from here.` : '';
+    $('title').textContent = s.done ? 'TARS is ready' : (s.error ? 'Setup paused' : 'Setting up TARS');
+    if (s.done) $('sub').textContent = "Everything's installed.";
+  };
+</script>
+</body>
+</html>

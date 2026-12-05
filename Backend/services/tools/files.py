@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .registry import tool
-from .risk import always, path_write_risk
+from .risk import always
 
 HOME = Path.home().resolve()
 
@@ -170,6 +170,23 @@ async def read_file(path: str) -> Dict[str, Any]:
             "message": f"Read {len(content)} characters from {p.name}."}
 
 
+def _write_risk(args: Dict[str, Any]) -> Optional[str]:
+    """Confirm overwriting an existing file; creating a new one is free.
+
+    Must resolve the path exactly the way write_file does. Checking the raw
+    string instead missed `~/notes.txt`, `notes.txt` (relative to home, not to
+    the server's working directory) and the folder shortcuts, so those
+    overwrote existing files without asking.
+    """
+    try:
+        p = _safe_path(str(args.get("path", "")))
+    except UnsafePath:
+        return None  # write_file refuses this path itself; nothing to confirm
+    if p.exists():
+        return f"Overwrite the existing file at {p}?"
+    return None
+
+
 @tool(
     name="write_file",
     description=(
@@ -183,7 +200,7 @@ async def read_file(path: str) -> Dict[str, Any]:
         },
         "required": ["path", "content"],
     },
-    risk=path_write_risk,
+    risk=_write_risk,
 )
 async def write_file(path: str, content: str) -> Dict[str, Any]:
     try:

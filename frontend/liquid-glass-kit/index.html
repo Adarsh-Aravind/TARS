@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Liquid Glass Kit</title>
+  <style>
+    :root { color-scheme: dark; --ink: #f2f7ff; --dim: rgba(242, 247, 255, .68); }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      min-height: 100vh; padding: 0 16px 96px; color: var(--ink); font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      background-color: #050506;
+      background-image: radial-gradient(50% 36% at 18% 22%, rgba(169, 211, 250, .09), transparent),
+                        radial-gradient(38% 30% at 84% 66%, rgba(196, 120, 72, .08), transparent);
+      background-attachment: fixed;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    header { padding: 14vh 0 48px; }
+    h1 { font-size: clamp(42px, 8vw, 88px); line-height: .98; letter-spacing: -.045em; margin: 0 0 18px; }
+    header p { color: var(--dim); font-size: clamp(17px, 2vw, 20px); max-width: 40ch; margin: 0; }
+
+    /* The test area: liquid-glass.js paints its background, so it needs a size and nothing else. */
+    .lab { position: relative; height: min(70vh, 580px); border-radius: 32px; display: flex; align-items: center; justify-content: center; gap: 28px; flex-wrap: wrap; padding: 32px; }
+    .lab .card { width: min(360px, 100%); padding: 28px; border-radius: 36px; }
+    .lab .card b { display: block; font-size: 24px; letter-spacing: -.02em; margin-bottom: 6px; }
+    .lab .card span { color: var(--dim); }
+    .lab .pill { padding: 18px 32px; border-radius: 999px; font-weight: 600; }
+    .lab .orb { width: 120px; height: 120px; border-radius: 50%; }
+    .controls { margin: 18px 4px 0; }
+
+    pre { margin: 56px 0 0; padding: 22px 24px; border-radius: 20px; background: rgba(255, 255, 255, .04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); overflow: auto; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: rgba(242, 247, 255, .86); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Glass that bends light.</h1>
+      <p>Drag the pieces around, switch the background, and play with the sliders. Every edge refracts what's behind it, like a real lens.</p>
+    </header>
+
+    <section class="lab" id="lab">
+      <div class="card" data-glass><b>Liquid Glass</b><span>Drag me over the stripes to see the bend.</span></div>
+      <div class="pill" data-glass>Drag me</div>
+      <div class="orb" data-glass></div>
+    </section>
+    <div class="controls" id="lab-controls"></div>
+
+<pre>&lt;!-- 1. Mark the area and the glass pieces --&gt;
+&lt;section id="glass-stage"&gt;
+  &lt;div data-glass style="border-radius: 32px; padding: 28px"&gt;I'm glass&lt;/div&gt;
+&lt;/section&gt;
+
+&lt;!-- 2. Load the script and start it --&gt;
+&lt;script src="liquid-glass.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  LiquidGlass.create('#glass-stage', { background: 'aurora' });
+&lt;/script&gt;</pre>
+  </div>
+
+  <script src="liquid-glass.js"></script>
+  <script src="glass-lab.js"></script>
+  <script>
+    GlassLab.mount('#lab', '#lab-controls', {
+      // Any image that allows cross-origin loading works here.
+      image: 'https://cdn.prod.website-files.com/6a54e9ce5e0a347f78fc6ca3/6ae48bdfdfd71d87ccc86425_divveflow-portfolio-screen.jpg',
+      imageLabel: 'Website',
+    });
+  </script>
+</body>
+</html>

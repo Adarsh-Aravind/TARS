@@ -5,9 +5,17 @@
 // fetch/SSE — this process only manages the window, global shortcuts, the
 // system tray, and (best effort) spawning the local Python backend.
 
-const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, screen, session } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, screen, session, desktopCapturer, dialog } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 const { spawn } = require('child_process');
+
+// The backend writes a fresh random token here every time it starts (see
+// Backend/middleware/auth.py) and rejects any request that doesn't carry it.
+// That is what stops an arbitrary web page from driving TARS over loopback.
+const BACKEND_HOST = '127.0.0.1:8000';
+const TOKEN_PATH = path.join(os.homedir(), '.tars', 'token');
 
 const WINDOW_WIDTH = 800;
 const WINDOW_HEIGHT = 800; // roomy so the top-center voice animation has space
@@ -20,13 +28,235 @@ let isQuitting = false;
 let voiceMode = false; // top-center "listening" mode — pins the window open
 
 // ---------------------------------------------------------------------------
-// Best-effort local backend spawn
+// Where TARS lives
 // ---------------------------------------------------------------------------
-// Identical on all three platforms: if nothing is answering on :8000, start the
-// repo's Python backend ourselves. This matters because the app can be started
-// two ways — via scripts/launch.py (which starts the backend first) or by
-// double-clicking the packaged app (which doesn't). Health-checking first means
-// neither path ends up with two backends fighting over the port.
+// From the repo (tars.bat, development): the repo root. Installed: the "data"
+// folder next to TARS.exe, which holds TARS's code, its private Python, Ollama,
+// the models and the user's settings. The installer keeps that folder across
+// updates; the app files beside it are replaced.
+const ROOT = app.isPackaged
+  ? path.join(path.dirname(process.execPath), 'data')
+  : path.join(__dirname, '..', '..');
+const IS_WIN = process.platform === 'win32';
+const venvPython = () => path.join(ROOT, '.venv', IS_WIN ? 'Scripts/python.exe' : 'bin/python');
+
+// ---------------------------------------------------------------------------
+// First run (installed copy only)
+// ---------------------------------------------------------------------------
+// Setup (Python, Ollama, the models) runs in a window of its own, in front,
+// with progress bars: from the installer ("TARS.exe --setup"), and again at
+// launch if it didn't finish (closed, dropped connection) or after an update.
+// installer/setup.ps1 does the work and reports "##TARS {json}" lines; it
+// resumes where it stopped.
+function setupNeeded() {
+  if (!app.isPackaged) return false;
+  try {
+    return fs.readFileSync(path.join(ROOT, '.setup-done'), 'utf8').trim() !== app.getVersion();
+  } catch {
+    return true;
+  }
+}
+
+// Each step's share of the overall bar, roughly by download size.
+const STEP_WEIGHTS = [1, 2, 10, 2, 15, 60, 4, 1, 5];
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  try {
+    require('child_process').execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'],
+      { stdio: 'ignore', windowsHide: true });
+  } catch {
+    // Already gone.
+  }
+}
+
+function openSetupWindow() {
+  const win = new BrowserWindow({
+    width: 580, height: 540, resizable: false, maximizable: false, fullscreenable: false,
+    title: 'TARS setup', autoHideMenuBar: true, backgroundColor: '#0d0e12', show: false,
+    alwaysOnTop: true,
+    webPreferences: { sandbox: true, contextIsolation: true },
+  });
+  win.loadFile(path.join(__dirname, 'setup.html'));
+  win.once('ready-to-show', () => { win.show(); win.moveTop(); win.focus(); });
+
+  const state = { n: 0, total: STEP_WEIGHTS.length, label: '', detail: '', pct: -1, overall: 0, error: '', done: false };
+  let pushTimer = null;
+  const push = () => {
+    pushTimer = null;
+    if (win.isDestroyed()) return;
+    const before = STEP_WEIGHTS.slice(0, Math.max(0, state.n - 1)).reduce((a, b) => a + b, 0);
+    const current = (STEP_WEIGHTS[state.n - 1] || 0) * Math.max(0, state.pct) / 100;
+    const all = STEP_WEIGHTS.reduce((a, b) => a + b, 0);
+    state.overall = state.done ? 100 : Math.min(99.9, (100 * (before + current)) / all);
+    win.webContents.executeJavaScript(`window.tarsUpdate && window.tarsUpdate(${JSON.stringify(state)})`)
+      .catch(() => {});
+  };
+  const update = (patch) => {
+    Object.assign(state, patch);
+    if (!pushTimer) pushTimer = setTimeout(push, 120);
+  };
+  win.webContents.on('did-finish-load', push);
+
+  // "Try again" / "Close" are links to tars-setup://; catch them here.
+  let choose = null;
+  win.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    if (choose) choose(url.includes('retry') ? 'retry' : 'quit');
+  });
+  const waitForChoice = () => new Promise((resolve) => { choose = (c) => { choose = null; resolve(c); }; });
+
+  // Closing the window mid-download asks first; setup resumes next time.
+  let running = null;
+  let cancelled = false;
+  win.on('close', (event) => {
+    if (running && !cancelled) {
+      const answer = dialog.showMessageBoxSync(win, {
+        type: 'question', title: 'TARS setup', buttons: ['Keep going', 'Stop'], defaultId: 0, cancelId: 0,
+        message: 'Stop setting up TARS?',
+        detail: "Nothing downloaded so far is lost: setup carries on from here when you next start TARS.",
+      });
+      if (answer === 0) { event.preventDefault(); return; }
+      cancelled = true;
+      killTree(running);
+    }
+    if (choose) choose('quit');
+  });
+
+  const run = () => new Promise((resolve) => {
+    update({ error: '', done: false });
+    const script = path.join(process.resourcesPath, 'setup', 'setup.ps1');
+    const child = spawn('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+      '-Root', ROOT, '-Source', path.join(process.resourcesPath, 'tars'), '-Version', app.getVersion(),
+      '-Progress',
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    running = child;
+    let buffer = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('##TARS ')) continue;
+        let e;
+        try { e = JSON.parse(line.slice(7)); } catch { continue; }
+        if (e.type === 'step') update({ n: e.n, total: e.total, label: e.label, detail: '', pct: -1 });
+        else if (e.type === 'progress') update({ pct: e.pct, detail: e.detail || state.detail });
+        else if (e.type === 'note') update({ detail: e.text });
+        else if (e.type === 'error') update({ error: e.message });
+        else if (e.type === 'done') update({ done: true });
+      }
+    });
+    child.stderr.resume();
+    child.on('error', (err) => { running = null; resolve({ ok: false, error: err.message }); });
+    child.on('exit', (code) => {
+      running = null;
+      resolve({ ok: code === 0, cancelled, error: state.error || (code !== 0 ? 'it stopped unexpectedly.' : '') });
+    });
+  });
+
+  return { win, run, update, waitForChoice, isCancelled: () => cancelled };
+}
+
+async function ensureSetup() {
+  if (!setupNeeded()) return true;
+  const ui = openSetupWindow();
+  try {
+    for (;;) {
+      const result = await ui.run();
+      if (result.cancelled || ui.win.isDestroyed()) return false;
+      if (result.ok && !setupNeeded()) {
+        ui.update({ done: true });
+        await new Promise((r) => setTimeout(r, 1800));
+        return true;
+      }
+      ui.update({ error: result.error || 'it stopped unexpectedly.' });
+      if ((await ui.waitForChoice()) !== 'retry') return false;
+    }
+  } finally {
+    if (!ui.win.isDestroyed()) ui.win.destroy();
+  }
+}
+
+// The one thing TARS can't work out for itself: where the user lives, for
+// weather and "near me". Asked once, on the first run of an installed copy.
+function envFile() {
+  return path.join(ROOT, 'Backend', '.env');
+}
+
+function readEnv(key) {
+  try {
+    const m = fs.readFileSync(envFile(), 'utf8').match(new RegExp(`^${key}=([^\\r\\n#]*)`, 'm'));
+    return m ? m[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function writeEnv(key, value) {
+  const file = envFile();
+  let text = fs.readFileSync(file, 'utf8');
+  const line = `${key}=${String(value).replace(/[\r\n#]/g, ' ').trim()}`;
+  const rx = new RegExp(`^${key}=.*$`, 'm');
+  text = rx.test(text) ? text.replace(rx, line) : `${text.trimEnd()}\n${line}\n`;
+  fs.writeFileSync(file, text, 'utf8');
+}
+
+function askHomeCity() {
+  const marker = path.join(ROOT, '.asked-home');
+  if (!app.isPackaged || fs.existsSync(marker) || readEnv('HOME_LOCATION')) return Promise.resolve();
+  return new Promise((resolve) => {
+    const ask = new BrowserWindow({
+      width: 440, height: 250, resizable: false, minimizable: false, maximizable: false,
+      title: 'TARS', autoHideMenuBar: true, backgroundColor: '#101014',
+      webPreferences: { sandbox: true, contextIsolation: true },
+    });
+    const page = `<!doctype html><meta charset="utf-8"><title>TARS</title>
+<body style="margin:0;padding:26px 28px;font:14px 'Segoe UI',sans-serif;background:#101014;color:#e8e8ec">
+<div style="font-size:18px;font-weight:600;margin-bottom:6px">Where do you live?</div>
+<div style="color:#9a9aa6;margin-bottom:16px">Your city, for weather and local news. You can change it later in Backend\\.env.</div>
+<form action="tars-setup://home" method="get" style="display:flex;gap:8px">
+<input name="city" autofocus placeholder="e.g. Kochi, India" style="flex:1;padding:9px 11px;border-radius:8px;border:1px solid #3a3a44;background:#1a1a20;color:#fff;font:inherit">
+<button style="padding:9px 16px;border-radius:8px;border:0;background:#4b7bec;color:#fff;font:inherit">Save</button>
+</form>
+<a href="tars-setup://skip" style="display:inline-block;margin-top:14px;color:#9a9aa6">Skip; TARS will ask when it needs to</a>
+</body>`;
+    let done = false;
+    const finish = (city) => {
+      if (done) return;
+      done = true;
+      try {
+        if (city) writeEnv('HOME_LOCATION', city);
+        fs.writeFileSync(marker, new Date().toISOString());
+      } catch (err) {
+        console.error(`[TARS] Could not save the home city: ${err.message}`);
+      }
+      if (!ask.isDestroyed()) ask.close();
+      resolve();
+    };
+    // The form "navigates" to tars-setup://; catch that instead of loading it.
+    ask.webContents.on('will-navigate', (event, url) => {
+      event.preventDefault();
+      try {
+        const u = new URL(url);
+        finish(u.host === 'home' ? (u.searchParams.get('city') || '').trim().slice(0, 80) : '');
+      } catch {
+        finish('');
+      }
+    });
+    ask.on('closed', () => finish(''));
+    ask.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Backend (and Ollama)
+// ---------------------------------------------------------------------------
+// If nothing is answering on :8000, start TARS's services ourselves through
+// scripts/launch.py --backend, which brings up Ollama and then the backend.
+// tars.bat starts them before the overlay, so this is skipped there.
 function backendIsReachable() {
   return new Promise((resolve) => {
     const req = require('http').get(
@@ -43,40 +273,147 @@ async function spawnBackend() {
     console.log('[TARS] Backend already running — not spawning another.');
     return;
   }
-
-  const fs = require('fs');
-  const backendDir = path.join(__dirname, '..', '..', 'Backend');
-  const venvPython = process.platform === 'win32'
-    ? path.join(__dirname, '..', '..', '.venv', 'Scripts', 'python.exe')
-    : path.join(__dirname, '..', '..', '.venv', 'bin', 'python');
-
-  // Fall back to a system Python; `python3` is the correct name on macOS/Linux,
-  // where bare `python` is often absent entirely.
-  const fallback = process.platform === 'win32' ? 'python' : 'python3';
-  const pythonExecutable = fs.existsSync(venvPython) ? venvPython : fallback;
-
-  if (!fs.existsSync(backendDir)) {
-    console.error('[TARS] Backend directory not found; running UI only.');
+  const python = venvPython();
+  const launcher = path.join(ROOT, 'scripts', 'launch.py');
+  if (!fs.existsSync(python) || !fs.existsSync(launcher)) {
+    console.error(`[TARS] No Python environment in ${ROOT}; running the UI only.`);
     return;
   }
-
+  // No console window for an installed copy; its output goes to a log.
+  let stdio = 'inherit';
+  if (app.isPackaged) {
+    const log = fs.openSync(path.join(ROOT, 'tars.log'), 'w');
+    stdio = ['ignore', log, log];
+  }
   try {
-    backendProcess = spawn(pythonExecutable, ['Main.py'], {
-      cwd: backendDir,
-      env: { ...process.env, HOST: '127.0.0.1', PORT: '8000', PYTHONUNBUFFERED: '1' },
-      stdio: 'inherit',
+    backendProcess = spawn(python, [launcher, '--backend'], {
+      cwd: ROOT,
+      env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
+      stdio,
+      windowsHide: true,
     });
     backendProcess.on('error', (err) => {
-      console.error(`[TARS] Failed to spawn backend (${pythonExecutable}): ${err.message}. Start it manually.`);
+      console.error(`[TARS] Failed to start the backend: ${err.message}`);
       backendProcess = null;
     });
     backendProcess.on('close', (code) => {
-      console.log(`[TARS] Backend process exited with code ${code}`);
+      console.log(`[TARS] Backend exited with code ${code}`);
       backendProcess = null;
     });
   } catch (err) {
-    console.error(`[TARS] Could not launch backend: ${err.message}`);
+    console.error(`[TARS] Could not launch the backend: ${err.message}`);
   }
+}
+
+// Ollama and the backend are children of the launcher; end the whole tree,
+// or Ollama would keep holding the GPU after TARS quits.
+function stopBackend() {
+  if (!backendProcess) return;
+  try {
+    if (IS_WIN) {
+      require('child_process').execFileSync('taskkill', ['/pid', String(backendProcess.pid), '/T', '/F'],
+        { stdio: 'ignore', windowsHide: true });
+    } else {
+      backendProcess.kill();
+    }
+  } catch {
+    // Already gone.
+  }
+  backendProcess = null;
+}
+
+// ---------------------------------------------------------------------------
+// Backend auth
+// ---------------------------------------------------------------------------
+// Attach the token to every request bound for the backend (fetch, SSE, <audio>
+// sources, WebSockets) at the network layer, so renderer code never handles it
+// and needs no changes. The file is re-read per request because the backend
+// rotates the token on every restart, and it may start after this app does.
+function readBackendToken() {
+  try {
+    return fs.readFileSync(TOKEN_PATH, 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function installBackendAuth() {
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    let host = '';
+    try { host = new URL(details.url).host; } catch { /* not a URL we care about */ }
+    if (host === BACKEND_HOST) {
+      const token = readBackendToken();
+      if (token) details.requestHeaders['X-TARS-Token'] = token;
+    }
+    callback({ requestHeaders: details.requestHeaders });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Glass backdrop
+// ---------------------------------------------------------------------------
+// The liquid-glass renderer can only bend an image it has, and a transparent
+// window can't see the desktop behind it. So just before the overlay appears
+// (while it's still hidden, so TARS isn't in its own picture) we screenshot
+// the display it's about to appear on and hand that to the renderer, plus
+// where on that display the window sits. The glass then bends what is
+// actually behind it. The screenshot stays in this app's memory only; it is
+// never sent to the backend.
+//
+// It's a still image: something moving behind the glass (a video) won't move
+// inside it. If capture fails, the renderer keeps its aurora fallback.
+let backdrop = null; // { bounds, scale } of the last captured display
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+}
+
+// TARS always lives on the main screen, wherever the mouse is, so it never
+// jumps between monitors.
+const overlayDisplay = () => screen.getPrimaryDisplay();
+
+async function captureBackdrop() {
+  if (!win) return;
+  const display = overlayDisplay();
+  const sf = display.scaleFactor || 1;
+  try {
+    const sources = await withTimeout(
+      desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: {
+          width: Math.round(display.bounds.width * sf),
+          height: Math.round(display.bounds.height * sf),
+        },
+      }),
+      800,
+    );
+    if (!sources) return; // too slow: keep the previous backdrop rather than delay the overlay
+    const source =
+      sources.find((s) => String(s.display_id) === String(display.id)) ||
+      (sources.length === 1 ? sources[0] : null);
+    if (!source || source.thumbnail.isEmpty()) return;
+
+    const size = source.thumbnail.getSize();
+    backdrop = { bounds: display.bounds, scale: size.width / display.bounds.width };
+    win.webContents.send(
+      'glass-backdrop',
+      'data:image/jpeg;base64,' + source.thumbnail.toJPEG(88).toString('base64'),
+    );
+    sendPlacement();
+  } catch (err) {
+    console.warn(`[TARS] Backdrop capture failed: ${err.message}`);
+  }
+}
+
+// Where the window sits on the captured display, in CSS px.
+function sendPlacement() {
+  if (!win || !backdrop) return;
+  const [x, y] = win.getPosition();
+  win.webContents.send('glass-placement', {
+    x: x - backdrop.bounds.x,
+    y: y - backdrop.bounds.y,
+    scale: backdrop.scale,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -84,30 +421,33 @@ async function spawnBackend() {
 // ---------------------------------------------------------------------------
 function positionWindow() {
   if (!win) return;
-  const cursor = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursor);
+  const display = overlayDisplay();
   const x = Math.round(display.workArea.x + (display.workAreaSize.width - WINDOW_WIDTH) / 2);
   const y = Math.round(display.workArea.y + display.workAreaSize.height * 0.12);
   win.setPosition(x, y);
+  sendPlacement();
 }
 
 // Voice "listening" mode: slide the (transparent) window to the top-center of
 // the screen so the glass listening island renders right at the top edge — and
 // on macOS flush to y=0 so it hugs / blends into the MacBook notch. Also pins
 // the window open (blur won't hide it) for the few seconds we're capturing.
-function setVoiceMode(active) {
+async function setVoiceMode(active) {
   voiceMode = active;
   if (!win) return;
-  const cursor = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursor);
+  const display = overlayDisplay();
   const x = Math.round(display.bounds.x + (display.bounds.width - WINDOW_WIDTH) / 2);
   if (active) {
     // macOS: bounds.y is the physical screen top (the notch sits just above the
     // menu bar), so y=0 lets the island tuck under/around it. Windows/Linux:
     // use workArea so we clear the top of the screen cleanly.
     const y = IS_MAC ? display.bounds.y : Math.round(display.workArea.y);
+    if (!win.isVisible()) await captureBackdrop();
     win.setPosition(x, y);
-    if (!win.isVisible()) win.show();
+    sendPlacement();
+    // Like Siri: appear on top without taking focus from whatever you're
+    // typing in. The island stays up until the conversation ends.
+    if (!win.isVisible()) win.showInactive();
   } else {
     positionWindow();
   }
@@ -143,6 +483,28 @@ function createWindow() {
   });
 
   win.setAlwaysOnTop(true, 'floating');
+  // Click-through by default: the window is a big transparent square, and
+  // only the island and panel inside it should catch the mouse. `forward`
+  // keeps mouse-move events coming so the page can say when the pointer is
+  // over them (see 'mouse-over-ui').
+  win.setIgnoreMouseEvents(true, { forward: true });
+  // Dragging the bar moves the window; keep the glass lined up with the desktop.
+  win.on('move', sendPlacement);
+  // The window hides itself on blur, on a second Alt+Space and on close. Tell
+  // the page every time, so it goes back to idle and re-arms "Hey TARS";
+  // otherwise it stays in typing mode with the wake listener off.
+  win.on('hide', () => {
+    voiceMode = false;
+    win.webContents.send('overlay-hidden');
+  });
+  // Renderer warnings and errors (mic failures, wake-word problems) go to the
+  // launcher's terminal, where they can actually be seen.
+  win.webContents.on('console-message', (event) => {
+    const level = event.level ?? 'info';
+    if (level === 'warning' || level === 'error' || /^\[TARS\]/.test(event.message || '')) {
+      console.log(`[overlay ${level}] ${event.message}`);
+    }
+  });
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   const isDev = process.env.NODE_ENV !== 'production' && !app.isPackaged;
@@ -171,8 +533,10 @@ function createWindow() {
   });
 }
 
-function showOverlay() {
+async function showOverlay() {
   if (!win) return;
+  // Capture before showing, or TARS would appear in its own backdrop.
+  if (!win.isVisible()) await captureBackdrop();
   positionWindow();
   win.show();
   win.focus();
@@ -183,8 +547,8 @@ function hideOverlay() {
   if (win && win.isVisible()) win.hide();
 }
 
-function summon(channel) {
-  showOverlay();
+async function summon(channel) {
+  await showOverlay();
   win.webContents.send(channel);
 }
 
@@ -253,6 +617,9 @@ function registerIpcHandlers() {
   ipcMain.on('hide-overlay', () => hideOverlay());
   ipcMain.on('request-show', () => showOverlay());
   ipcMain.on('set-voice-mode', (_event, active) => setVoiceMode(active));
+  ipcMain.on('mouse-over-ui', (_event, over) => {
+    if (win) win.setIgnoreMouseEvents(!over, { forward: true });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -265,16 +632,36 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => summon('summon-text'));
+  app.on('second-instance', () => {
+    if (win) summon('summon-text');
+    else BrowserWindow.getAllWindows()[0]?.focus(); // still in setup: bring it forward
+  });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     if (IS_MAC && app.dock) app.dock.hide();
+
+    // From the installer: just the setup window, then exit with its result.
+    if (process.argv.includes('--setup')) {
+      const ok = await ensureSetup();
+      app.exit(ok ? 0 : 1);
+      return;
+    }
+
+    // An installed copy: finish setup and ask the one first-run question
+    // before anything else starts.
+    if (!(await ensureSetup())) {
+      app.quit();
+      return;
+    }
+    await askHomeCity();
 
     // Grant microphone access (voice input) but deny everything else.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(permission === 'media');
     });
 
+    // Before the window exists, so its very first request is authenticated.
+    installBackendAuth();
     spawnBackend();
     createWindow();
     createTray();
@@ -308,5 +695,5 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
-  if (backendProcess) backendProcess.kill();
+  stopBackend();
 });

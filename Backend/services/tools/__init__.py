@@ -17,6 +17,12 @@ from . import system    # noqa: F401  volume, media, clipboard, notify, shell, p
 from . import files     # noqa: F401  find/read/write/move/delete
 from . import web       # noqa: F401  web_search, fetch_page
 from . import browser   # noqa: F401  Playwright control
+from . import youtube   # noqa: F401  play_youtube
+from . import info      # noqa: F401  get_weather, get_news
+from . import assistant  # noqa: F401  memory, reminders, morning briefing
+from . import desktop   # noqa: F401  window_control, press_keys
+from . import screen    # noqa: F401  look_at_screen
+from . import mail      # noqa: F401  check_email, send_email, calendar
 
 
 # --------------------------------------------------------------------------

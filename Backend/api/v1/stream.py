@@ -42,7 +42,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 
                 if chunk["type"] == "token":
                     full_reply += chunk["data"]
-                elif chunk["type"] == "tool_call":
+                elif chunk["type"] == "tool_start":  # the loop never emits "tool_call"
                     tool_calls.append({
                         "name": chunk["name"],
                         "args": chunk["args"]

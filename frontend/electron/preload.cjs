@@ -15,11 +15,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onOverlayShow: (callback) => ipcRenderer.on('overlay-show', () => callback()),
   onSummonText: (callback) => ipcRenderer.on('summon-text', () => callback()),
   onSummonVoice: (callback) => ipcRenderer.on('summon-voice', () => callback()),
+  // The window was hidden by the main process (blur, toggle, close).
+  onOverlayHidden: (callback) => ipcRenderer.on('overlay-hidden', () => callback()),
+  // Liquid glass: a screenshot of the display taken just before the overlay
+  // appears (data URL), and where the window sits on it ({x, y, scale}).
+  onGlassBackdrop: (callback) => ipcRenderer.on('glass-backdrop', (_event, dataUrl) => callback(dataUrl)),
+  onGlassPlacement: (callback) => ipcRenderer.on('glass-placement', (_event, placement) => callback(placement)),
 
   // Senders
   hideOverlay: () => ipcRenderer.send('hide-overlay'),
   requestShow: () => ipcRenderer.send('request-show'),
   // Enter/leave the top-center "listening" mode (repositions the window to the
   // top of the screen / notch and pins it open while active).
-  setVoiceMode: (active) => ipcRenderer.send('set-voice-mode', !!active)
+  setVoiceMode: (active) => ipcRenderer.send('set-voice-mode', !!active),
+  // Whether the mouse is over the island or the panel (else clicks pass through).
+  setMouseOverUi: (over) => ipcRenderer.send('mouse-over-ui', !!over)
 });

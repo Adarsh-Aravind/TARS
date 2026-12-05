@@ -66,6 +66,12 @@ npm run electron
 
 Production builds: `npm run dist:win` or `npm run dist:mac` in `frontend/`.
 
+**Backend auth:** every request except `/health` must carry an `X-TARS-Token` header. On each start the backend writes a fresh token to `~/.tars/token`, and the Electron overlay attaches it to its requests automatically. This stops web pages open in your browser from driving TARS over `127.0.0.1`. One consequence: the UI opened in a plain browser (`npm run dev` without Electron) can't reach the backend. To call the API yourself, send the token:
+
+```bash
+curl -H "X-TARS-Token: $(cat ~/.tars/token)" -X POST http://127.0.0.1:8000/api/v1/reset
+```
+
 ## Architecture
 
 ```

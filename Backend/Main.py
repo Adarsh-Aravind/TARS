@@ -1,12 +1,14 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import os
 import uvicorn
 
 from config import settings
 from db.database import init_db
+from middleware.auth import TokenAuthMiddleware, init_token
 from middleware.error_handler import global_exception_handler
 from middleware.rate_limiter import rate_limiter_middleware
 
@@ -17,13 +19,67 @@ from api.router import api_router
 logging.basicConfig(level=logging.INFO)
 
 
+class _QuietPolls(logging.Filter):
+    """Keep the overlay's every-few-seconds polls out of the terminal."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ('"GET /health ' in msg or '"GET /api/v1/reminders/due ' in msg)
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
+
+
+async def _warm_up() -> None:
+    """Load the TTS voice and (for local models) the LLM before they're needed."""
+    try:
+        from services.tars_voice import generate_tars_speech
+
+        await asyncio.to_thread(generate_tars_speech, "Online.")
+        logging.info("Voice warmed up")
+    except Exception as e:  # no voice files: TTS falls back in the overlay
+        logging.warning("Voice warm-up skipped: %s", e)
+    from services import voiceid
+
+    await asyncio.to_thread(voiceid.warm_up)
+    if settings.LLM_PROVIDER == "ollama":
+        try:
+            from services.llm import LLMEngine
+
+            engine = LLMEngine._get_instance()
+            await engine.client.chat.completions.create(
+                model=engine.model,
+                messages=[{"role": "user", "content": "hi"}],
+                max_tokens=1,
+                **engine.extra_args,
+            )
+            logging.info("Model %s loaded", engine.model)
+        except Exception as e:
+            logging.warning("Model warm-up skipped: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: initialize the SQLite database.
+    # Startup: issue this run's auth token (see middleware/auth.py), then
+    # initialize the SQLite database.
+    init_token()
     await init_db()
+    from services import ducking
+
+    await ducking.restore_leftover()  # browser left turned down by a killed run
+    # Load the voice and the model now, in the background, rather than on the
+    # first reply: a cold voice adds ~10 s and a cold model several more to
+    # whatever the user asks first.
+    app.state.warm_up = asyncio.create_task(_warm_up())  # keep a reference
     yield
     # Shutdown: release tool-owned resources (the Playwright browser holds a
     # real Chromium process that would otherwise outlive the server).
+    try:
+        from services import ducking
+
+        await ducking.set_ducked(False)  # never leave the user's music turned down
+    except Exception as e:
+        logging.warning("Volume restore failed: %s", e)
     try:
         from services.tools import shutdown as shutdown_tools
 
@@ -39,7 +95,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS Middleware (allow the local frontend to connect).
+# Token auth. Added BEFORE CORS so CORS wraps it: a 401 still carries CORS
+# headers, so the overlay can read the error instead of seeing an opaque
+# network failure. (Starlette runs the last-added middleware outermost.)
+app.add_middleware(TokenAuthMiddleware)
+
+# CORS Middleware (allow the local frontend to connect). Origins stay open on
+# purpose: the token above is what keeps other web pages out, and the overlay's
+# origin differs between dev (http://localhost:5173) and packaged builds
+# (file://, which sends Origin: null).
 # allow_credentials must be False when allow_origins is "*", otherwise the
 # combination is rejected by browsers per the CORS spec. We don't use cookies,
 # so credentials aren't needed anyway.

@@ -321,7 +321,7 @@ async def system_info() -> Dict[str, Any]:
     name="run_shell",
     description=(
         "Run a shell command (PowerShell on Windows, sh elsewhere) when no other "
-        "tool fits. Destructive commands are confirmed automatically."
+        "tool fits. The user confirms every command before it runs."
     ),
     parameters={
         "type": "object",

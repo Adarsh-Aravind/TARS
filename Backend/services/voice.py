@@ -18,15 +18,19 @@ from services.transcription import transcribe_sync
 # without firing on unrelated words like "stars" or "guitars".
 WAKE_WORDS = frozenset({
     "tars", "tar", "tarz", "taz", "tarss", "tares", "tarce", "tarts",
+    "taurus", "tarzan", "tarsh", "thars", "taas", "tass",
 })
+# Sound-alikes, for accents. Mirrors WAKE_SOUND in frontend/src/lib/speech.js:
+# no "ts" ending (so "that's" never wakes it) and only "ah" vowels.
+WAKE_SOUND = re.compile(r"^(t|th|d|dh)(a|aa|ah|ar|aar|au|aur)r?(s|z|ss|zz|sh|se|ce|rs|rz)$")
 
 
 def _matches_wake(text: str) -> bool:
     """True if a transcript contains the TARS wake word in any of its common
     Whisper spellings. Punctuation is stripped and matching is per-token so
     "hey, tars." works but "superstars" does not."""
-    tokens = re.sub(r"[^a-z\s]", " ", text.lower()).split()
-    return any(tok in WAKE_WORDS for tok in tokens)
+    tokens = re.sub(r"[^a-z\s]", "", text.lower()).split()
+    return any(tok in WAKE_WORDS or WAKE_SOUND.match(tok) for tok in tokens)
 
 
 class VoiceEngine:

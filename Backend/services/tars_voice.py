@@ -27,7 +27,14 @@ VOICES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "voices.bin")
 
 # TARS is a male voice; af_heart doesn't exist in the v0.19 pack. am_adam +
 # the pitch/EQ effects below gets us the closest to the film's flat delivery.
-DEFAULT_VOICE = "am_adam"
+# Picked by ear from a side-by-side of eight variants (sample "H"): a 60/40
+# blend of Kokoro's two American male voices, slightly slow, and no speaker
+# effects. The plain read came out closest to TARS's calm human delivery.
+DEFAULT_VOICE = "am_adam:0.6+am_michael:0.4"
+DEFAULT_SPEED = 0.88
+# The small-speaker effect chain below (apply_tars_effects) is kept for anyone
+# who prefers it; set True to use it again.
+USE_SPEAKER_EFFECTS = False
 
 kokoro_model = None
 
@@ -86,10 +93,32 @@ def apply_tars_effects(audio_data: np.ndarray, sample_rate: int) -> np.ndarray:
 
     return effected
 
+@functools.lru_cache(maxsize=8)
+def _voice_style(spec: str):
+    """'am_adam' -> that voice; 'am_adam:0.6+am_michael:0.4' -> a weighted blend."""
+    if "+" not in spec and ":" not in spec:
+        return spec
+    k = get_kokoro()
+    blend = None
+    for part in spec.split("+"):
+        name, _, weight = part.partition(":")
+        style = k.get_voice_style(name.strip()) * float(weight or 1.0)
+        blend = style if blend is None else blend + style
+    return blend.astype(np.float32)
+
+
+def finish_audio(audio_data: np.ndarray, sample_rate: int) -> np.ndarray:
+    """The final sound: the speaker effect chain, or just a level normalise."""
+    if USE_SPEAKER_EFFECTS:
+        return apply_tars_effects(audio_data, sample_rate)
+    peak = float(np.max(np.abs(audio_data))) if audio_data.size else 0.0
+    return audio_data * (0.89 / peak) if peak > 0 else audio_data
+
+
 def _synthesize(text: str, voice: str, speed: float) -> bytes:
     k = get_kokoro()
-    audio_array, sample_rate = k.create(text, voice=voice, speed=speed)
-    processed_audio = apply_tars_effects(audio_array, sample_rate)
+    audio_array, sample_rate = k.create(text, voice=_voice_style(voice), speed=speed)
+    processed_audio = finish_audio(audio_array, sample_rate)
 
     buffer = io.BytesIO()
     sf.write(buffer, processed_audio, sample_rate, format="WAV", subtype="PCM_16")
@@ -112,7 +141,7 @@ def _synthesize_cached(text: str, voice: str, speed: float) -> bytes:
 CACHEABLE_LENGTH = 60
 
 
-def generate_tars_speech(text: str, voice=DEFAULT_VOICE, speed=0.90) -> bytes:
+def generate_tars_speech(text: str, voice=DEFAULT_VOICE, speed=DEFAULT_SPEED) -> bytes:
     """Generate TARS speech for a given text and return WAV file bytes."""
     if len(text) <= CACHEABLE_LENGTH:
         return _synthesize_cached(text, voice, speed)
@@ -129,8 +158,8 @@ def play_greeting():
     greeting = random.choice(greetings)
 
     k = get_kokoro()
-    audio_array, sample_rate = k.create(greeting, voice=DEFAULT_VOICE, speed=0.90)
-    processed_audio = apply_tars_effects(audio_array, sample_rate)
+    audio_array, sample_rate = k.create(greeting, voice=_voice_style(DEFAULT_VOICE), speed=DEFAULT_SPEED)
+    processed_audio = finish_audio(audio_array, sample_rate)
     
     sd.play(processed_audio, sample_rate)
     sd.wait()

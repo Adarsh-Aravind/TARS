@@ -1,7 +1,7 @@
 {
-  "name": "frontend",
+  "name": "tars",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -10,6 +10,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "electron:start": "cross-env NODE_ENV=development electron .",
+    "electron:app": "cross-env NODE_ENV=production electron .",
     "electron": "concurrently \"npm run dev\" \"wait-on tcp:5173 && npm run electron:start\"",
     "dist:win": "npm run build && electron-builder --win",
     "dist:mac": "npm run build && electron-builder --mac"
@@ -17,19 +18,73 @@
   "build": {
     "appId": "com.tars.overlay",
     "productName": "TARS",
+    "executableName": "TARS",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "dist/**/*",
       "electron/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "../Backend",
+        "to": "tars/Backend",
+        "filter": [
+          "**/*.py",
+          "requirements.txt",
+          ".env.example",
+          "!**/__pycache__/**"
+        ]
+      },
+      {
+        "from": "../scripts",
+        "to": "tars/scripts",
+        "filter": [
+          "launch.py"
+        ]
+      },
+      {
+        "from": "../installer",
+        "to": "setup",
+        "filter": [
+          "setup.ps1"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis-web",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsisWeb": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TARS",
+      "include": "build/installer.nsh",
+      "artifactName": "TARS-Setup-${version}.exe"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Adarsh-Aravind",
+        "repo": "TARS",
+        "releaseType": "release"
+      }
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "target": "dmg"
-    },
-    "win": {
-      "target": "nsis"
     }
   },
   "dependencies": {
@@ -53,5 +108,8 @@
     "tailwindcss": "^4.3.2",
     "vite": "^8.1.1",
     "wait-on": "^9.0.10"
-  }
+  },
+  "productName": "TARS",
+  "description": "TARS, a voice-driven desktop AI assistant",
+  "author": "Adarsh Aravind"
 }
