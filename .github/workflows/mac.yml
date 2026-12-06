@@ -1,0 +1,114 @@
+# Builds TARS for Macs with Apple Silicon (TARS-<version>-arm64.dmg).
+#
+# A .dmg can only be made on a Mac, so GitHub's macOS machines do it:
+#   - on publishing a release: tested, built and attached to that release
+#   - by hand (Actions > macOS installer > Run workflow): tested and built; give
+#     a release tag to attach the .dmg to it, or leave it empty to only build
+#     (the .dmg is then under the run's Artifacts)
+#
+# Unsigned (no Apple Developer ID): ad-hoc signed, opened once through
+# System Settings > Privacy & Security > Open Anyway.
+name: macOS installer
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the .dmg to (e.g. v1.1.0). Empty: build only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write   # attaching the .dmg to the release
+
+jobs:
+  # setup.sh on a real Mac, then the backend it installed: everything except
+  # the 8.5 GB of AI models, which are only an Ollama download.
+  smoke-test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run setup.sh (without the AI models)
+        env:
+          TARS_SKIP_MODELS: "1"
+        run: |
+          bash installer/setup.sh --root "$RUNNER_TEMP/tars" --source "$GITHUB_WORKSPACE" \
+            --version ci --progress | tee "$RUNNER_TEMP/setup.out"
+          python3 .github/scripts/mac_smoke.py progress "$RUNNER_TEMP/setup.out"
+
+      - name: Run it again (should skip everything)
+        env:
+          TARS_SKIP_MODELS: "1"
+        run: |
+          start=$(date +%s)
+          bash installer/setup.sh --root "$RUNNER_TEMP/tars" --version ci
+          echo "second run took $(( $(date +%s) - start ))s"
+
+      - name: Check tools, Mac scripts and models
+        run: |
+          "$RUNNER_TEMP/tars/.venv/bin/python" .github/scripts/mac_smoke.py backend "$RUNNER_TEMP/tars"
+
+      - name: Start the backend the way TARS.app does
+        run: |
+          cd "$RUNNER_TEMP/tars"
+          .venv/bin/python scripts/launch.py --backend > backend.log 2>&1 &
+          for i in $(seq 1 90); do
+            curl -sf http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8000/health
+          pgrep -fl "ollama serve"   # launch.py started TARS's own Ollama
+
+      - name: Show logs
+        if: always()
+        run: |
+          tail -n 80 "$RUNNER_TEMP/tars/setup.log" || true
+          tail -n 80 "$RUNNER_TEMP/tars/backend.log" || true
+
+  build:
+    needs: smoke-test
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the .dmg
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npx electron-builder --mac --arm64 --publish never
+
+      - name: Check the app
+        working-directory: frontend/release
+        run: |
+          ls -la
+          app="mac-arm64/TARS.app"
+          codesign --verify --deep --strict "$app" && echo "signature: ok (ad-hoc)"
+          test -f "$app/Contents/Resources/setup/setup.sh"
+          test -f "$app/Contents/Resources/tars/scripts/launch.py"
+          test -f "$app/Contents/Resources/tars/Backend/Main.py"
+          test ! -e "$app/Contents/Resources/tars/Backend/.env"   # nobody's settings ship
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$app/Contents/Info.plist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TARS-mac-arm64
+          path: frontend/release/*.dmg
+
+      - name: Attach to the release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: gh release upload "$TAG" frontend/release/*.dmg --clobber --repo "$GITHUB_REPOSITORY"

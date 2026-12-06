@@ -49,6 +49,25 @@ Requirements: Windows 10/11 64-bit and about 16 GB of free disk. An NVIDIA GPU w
 - **Email and calendar:** add your address and app password to `data\Backend\.env` in the install folder, then restart TARS.
 - **Uninstall:** use *Settings → Apps*. It asks whether to also delete the downloaded models and your data.
 
+## Download (Mac)
+
+For Macs with Apple Silicon (M1 or newer) on macOS 13 or later. **[Download the latest release](https://github.com/Adarsh-Aravind/TARS/releases/latest)** and get `TARS-<version>-arm64.dmg`.
+
+1. Open the `.dmg` and drag **TARS** into **Applications**.
+2. Open TARS. It isn't signed with an Apple Developer ID yet, so macOS stops it the first time: click **Done**, then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to TARS and confirm. You only do this once.
+3. A setup window shows progress while TARS downloads Python, Ollama, the AI models, its voice, the wake word and Whisper (about **11 GB**, into `~/Library/Application Support/TARS`).
+4. Enter your home city, and allow the microphone when macOS asks.
+5. Say **"Hey TARS"** or press **Option + Space**.
+
+macOS asks once for each permission when TARS first needs it:
+
+- **Accessibility**, to switch, minimize or close windows and to type or press shortcuts for you.
+- **Screen Recording**, to answer questions about what's on your screen.
+- **Automation**, to control an app, such as music or the browser.
+- **Turning the browser down while TARS talks:** a Mac has no per-app volume, so TARS lowers the videos inside Safari or Chrome-family browsers instead. Turn on *Allow JavaScript from Apple Events*: in Chrome, Brave or Edge under **View → Developer**; in Safari under the **Develop** menu (enable it in Settings → Advanced → *Show features for web developers*).
+- **Email and calendar:** add your address and app password to `~/Library/Application Support/TARS/data/Backend/.env`, then restart TARS.
+- **Uninstall:** quit TARS, drag it from Applications to the Trash, and delete `~/Library/Application Support/TARS` to remove the models and your data.
+
 ## Quick start (from source)
 
 Requirements: Python 3.10+, Node.js 18+, about 4 GB of free RAM and 2 GB of disk, plus either a [Groq API key](https://console.groq.com/keys) or a local [Ollama](https://ollama.com) install.

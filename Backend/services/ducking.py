@@ -1,9 +1,17 @@
 """Turn the browser down while TARS talks ("ducking"), then put it back.
 
-Windows only: each app playing sound has its own volume in the mixer, which
-pycaw can read and set. Only web browsers are touched (YouTube and the like
-drop to DUCK_TO of their own level); Discord calls, Spotify and games are
-left alone.
+Only web browsers are touched (YouTube and the like drop to DUCK_TO of their
+own level); Discord calls, Spotify and games are left alone.
+
+Windows: each app playing sound has its own volume in the mixer, which pycaw
+can read and set.
+
+macOS has no per-app volume, so the videos and audio inside the browser's
+tabs are turned down instead, through the browser's scripting: Safari and the
+Chrome family (Chrome, Brave, Edge, Arc, Vivaldi). That needs the browser's
+"Allow JavaScript from Apple Events" setting (Safari: Develop menu; Chrome:
+View > Developer); without it nothing happens and TARS works as before. Each
+page remembers its own level, so restoring needs no list here.
 
 The overlay refreshes the duck every few seconds while it wants it. If those
 refreshes stop (the overlay crashed, the backend lost track), the volumes come
@@ -121,6 +129,89 @@ def _restore_now() -> None:
     _write_state()
 
 
+# --- macOS ----------------------------------------------------------------------
+_MAC_DUCK_JS = (
+    "(()=>{let n=0;document.querySelectorAll('video,audio').forEach(m=>{"
+    "if(m.dataset.tarsVol===undefined){m.dataset.tarsVol=m.volume;m.volume=m.volume*%s;}n++});return n})()"
+) % DUCK_TO
+_MAC_RESTORE_JS = (
+    "(()=>{document.querySelectorAll('video,audio').forEach(m=>{"
+    "if(m.dataset.tarsVol!==undefined){m.volume=+m.dataset.tarsVol;delete m.dataset.tarsVol;}});return 0})()"
+)
+# Runs the page script in every tab of every running browser that allows it.
+# Returns how many tabs ran it and the first error (e.g. the setting is off).
+_MAC_TABS = r"""
+function run(argv) {
+  const js = JSON.parse(argv[0]);
+  const chromes = ['Google Chrome', 'Brave Browser', 'Microsoft Edge', 'Arc', 'Vivaldi', 'Chromium'];
+  let tabs = 0, err = '';
+  const each = (name, fn) => {
+    let app;
+    try { app = Application(name); if (!app.running()) return; } catch (e) { return; }
+    try { fn(app); } catch (e) { err = err || (name + ': ' + e.message); }
+  };
+  chromes.forEach(n => each(n, app => app.windows().forEach(w => w.tabs().forEach(t => {
+    try { t.execute({javascript: js}); tabs++; } catch (e) { err = err || (n + ': ' + e.message); }
+  }))));
+  each('Safari', app => app.windows().forEach(w => { try { w.tabs().forEach(t => {
+    try { app.doJavaScript(js, {in: t}); tabs++; } catch (e) { err = err || ('Safari: ' + e.message); }
+  }); } catch (e) {} }));
+  return JSON.stringify({tabs: tabs, error: err});
+}
+"""
+_mac_active = False
+_mac_warned = False
+
+
+def _mac_run(js: str) -> int:
+    from services.macos import run_jxa
+
+    global _mac_warned
+    ok, out = run_jxa(_MAC_TABS, js, timeout=8)
+    if not ok:
+        raise RuntimeError(out)
+    result = json.loads(out or "{}")
+    if result.get("error") and not _mac_warned:
+        _mac_warned = True  # once per run: it's a setting the user may never turn on
+        logger.info("Browser not turned down (%s). Turn on 'Allow JavaScript from Apple Events' "
+                    "in the browser to let TARS lower it while talking.", result["error"])
+    return int(result.get("tabs", 0))
+
+
+def _mac_duck() -> int:
+    global _mac_active
+    count = _mac_run(_MAC_DUCK_JS)
+    if not _mac_active:
+        _mac_active = True
+        _write_mac_state(True)
+    return count
+
+
+def _mac_restore() -> None:
+    global _mac_active
+    if not _mac_active:
+        return
+    _mac_run(_MAC_RESTORE_JS)
+    _mac_active = False
+    _write_mac_state(False)
+
+
+def _write_mac_state(on: bool) -> None:
+    try:
+        if on:
+            os.makedirs(os.path.dirname(_STATE), exist_ok=True)
+            with open(_STATE, "w", encoding="utf-8") as f:
+                json.dump({"mac": True}, f)
+        elif os.path.exists(_STATE):
+            os.remove(_STATE)
+    except OSError as e:
+        logger.debug("duck state: %s", e)
+
+
+def _active() -> bool:
+    return bool(_saved) or _mac_active
+
+
 def _restore_leftover() -> None:
     try:
         with open(_STATE, encoding="utf-8") as f:
@@ -133,19 +224,26 @@ def _restore_leftover() -> None:
 
 async def restore_leftover() -> None:
     """At startup: undo a duck the previous run never got to restore."""
-    if sys.platform == "win32" and os.path.exists(_STATE):
-        try:
+    global _mac_active
+    if not os.path.exists(_STATE):
+        return
+    try:
+        if sys.platform == "win32":
             await asyncio.to_thread(_com, _restore_leftover)
-        except Exception as e:
-            logger.warning("Volume restore failed: %s", e)
+        elif sys.platform == "darwin":
+            logger.info("Restoring browser volume left turned down by the last run")
+            _mac_active = True
+            await asyncio.to_thread(_mac_restore)
+    except Exception as e:
+        logger.warning("Volume restore failed: %s", e)
 
 
 async def _watch() -> None:
     global _watchdog
     try:
-        while _saved:
+        while _active():
             await asyncio.sleep(5)
-            if _saved and time.monotonic() - _last_refresh > STALE_AFTER:
+            if _active() and time.monotonic() - _last_refresh > STALE_AFTER:
                 logger.info("Ducking went stale; restoring app volumes")
                 await set_ducked(False)
     finally:
@@ -154,17 +252,24 @@ async def _watch() -> None:
 
 async def set_ducked(on: bool) -> Dict[str, object]:
     global _last_refresh, _watchdog
-    if sys.platform != "win32":
+    if sys.platform not in ("win32", "darwin"):
         return {"status": "unsupported"}
+    mac = sys.platform == "darwin"
     async with _lock:
         try:
             if on:
                 _last_refresh = time.monotonic()
-                count = await asyncio.to_thread(_com, _duck_now)
+                if mac:
+                    count = await asyncio.to_thread(_mac_duck)
+                else:
+                    count = await asyncio.to_thread(_com, _duck_now)
                 if _watchdog is None:
                     _watchdog = asyncio.create_task(_watch())
                 return {"status": "ok", "ducked": count}
-            await asyncio.to_thread(_com, _restore_now)
+            if mac:
+                await asyncio.to_thread(_mac_restore)
+            else:
+                await asyncio.to_thread(_com, _restore_now)
             return {"status": "ok", "ducked": 0}
         except ImportError:
             return {"status": "unsupported"}

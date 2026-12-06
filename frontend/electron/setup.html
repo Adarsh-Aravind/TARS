@@ -104,7 +104,8 @@
     $('overall').style.width = s.overall + '%';
     $('eta').textContent = s.done ? 'Done' : `Step ${Math.max(1, s.n)} of ${s.total}`;
     $('label').textContent = s.done ? 'TARS is ready' : (s.label || 'Starting...');
-    $('detail').textContent = s.done ? "Say 'Hey TARS', or press Alt+Space." : (s.detail || '');
+    const keys = /Mac/.test(navigator.platform) ? 'Option+Space' : 'Alt+Space';
+    $('detail').textContent = s.done ? `Say 'Hey TARS', or press ${keys}.` : (s.detail || '');
     const busy = !s.done && !s.error && (s.pct < 0);
     $('stepbar').classList.toggle('busy', busy);
     $('step').style.width = (s.done ? 100 : Math.max(0, s.pct)) + '%';

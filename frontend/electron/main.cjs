@@ -5,7 +5,7 @@
 // fetch/SSE — this process only manages the window, global shortcuts, the
 // system tray, and (best effort) spawning the local Python backend.
 
-const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, screen, session, desktopCapturer, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, screen, session, desktopCapturer, dialog, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -30,14 +30,18 @@ let voiceMode = false; // top-center "listening" mode — pins the window open
 // ---------------------------------------------------------------------------
 // Where TARS lives
 // ---------------------------------------------------------------------------
-// From the repo (tars.bat, development): the repo root. Installed: the "data"
-// folder next to TARS.exe, which holds TARS's code, its private Python, Ollama,
-// the models and the user's settings. The installer keeps that folder across
-// updates; the app files beside it are replaced.
-const ROOT = app.isPackaged
-  ? path.join(path.dirname(process.execPath), 'data')
-  : path.join(__dirname, '..', '..');
+// From the repo (tars.bat, development): the repo root. Installed, a "data"
+// folder holding TARS's code, its private Python, Ollama, the models and the
+// user's settings: next to TARS.exe on Windows (the installer keeps it across
+// updates; the app files beside it are replaced), and in
+// ~/Library/Application Support/TARS on a Mac, where the app bundle itself is
+// read-only and replaced whole by an update.
 const IS_WIN = process.platform === 'win32';
+const ROOT = !app.isPackaged
+  ? path.join(__dirname, '..', '..')
+  : IS_MAC
+    ? path.join(app.getPath('userData'), 'data')
+    : path.join(path.dirname(process.execPath), 'data');
 const venvPython = () => path.join(ROOT, '.venv', IS_WIN ? 'Scripts/python.exe' : 'bin/python');
 
 // ---------------------------------------------------------------------------
@@ -60,11 +64,19 @@ function setupNeeded() {
 // Each step's share of the overall bar, roughly by download size.
 const STEP_WEIGHTS = [1, 2, 10, 2, 15, 60, 4, 1, 5];
 
+// Ends a child and everything it started (Ollama, the backend, downloads). On
+// a Mac the child leads its own process group (spawned with detached: true),
+// so signalling the group reaches them all.
 function killTree(child) {
   if (!child || child.exitCode !== null) return;
   try {
-    require('child_process').execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'],
-      { stdio: 'ignore', windowsHide: true });
+    if (IS_WIN) {
+      require('child_process').execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'],
+        { stdio: 'ignore', windowsHide: true });
+    } else {
+      process.kill(-child.pid, 'SIGTERM');
+      setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, 4000).unref();
+    }
   } catch {
     // Already gone.
   }
@@ -125,12 +137,16 @@ function openSetupWindow() {
 
   const run = () => new Promise((resolve) => {
     update({ error: '', done: false });
-    const script = path.join(process.resourcesPath, 'setup', 'setup.ps1');
-    const child = spawn('powershell.exe', [
-      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
-      '-Root', ROOT, '-Source', path.join(process.resourcesPath, 'tars'), '-Version', app.getVersion(),
-      '-Progress',
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const source = path.join(process.resourcesPath, 'tars');
+    const child = IS_WIN
+      ? spawn('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(process.resourcesPath, 'setup', 'setup.ps1'),
+        '-Root', ROOT, '-Source', source, '-Version', app.getVersion(), '-Progress',
+      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawn('/bin/bash', [
+        path.join(process.resourcesPath, 'setup', 'setup.sh'),
+        '--root', ROOT, '--source', source, '--version', app.getVersion(), '--progress',
+      ], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     running = child;
     let buffer = '';
     child.stdout.setEncoding('utf8');
@@ -216,7 +232,7 @@ function askHomeCity() {
     const page = `<!doctype html><meta charset="utf-8"><title>TARS</title>
 <body style="margin:0;padding:26px 28px;font:14px 'Segoe UI',sans-serif;background:#101014;color:#e8e8ec">
 <div style="font-size:18px;font-weight:600;margin-bottom:6px">Where do you live?</div>
-<div style="color:#9a9aa6;margin-bottom:16px">Your city, for weather and local news. You can change it later in Backend\\.env.</div>
+<div style="color:#9a9aa6;margin-bottom:16px">Your city, for weather and local news. You can change it later in ${IS_WIN ? 'Backend\\.env' : 'Backend/.env'}.</div>
 <form action="tars-setup://home" method="get" style="display:flex;gap:8px">
 <input name="city" autofocus placeholder="e.g. Kochi, India" style="flex:1;padding:9px 11px;border-radius:8px;border:1px solid #3a3a44;background:#1a1a20;color:#fff;font:inherit">
 <button style="padding:9px 16px;border-radius:8px;border:0;background:#4b7bec;color:#fff;font:inherit">Save</button>
@@ -291,6 +307,7 @@ async function spawnBackend() {
       env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
       stdio,
       windowsHide: true,
+      detached: !IS_WIN, // its own process group, so stopBackend can end Ollama too
     });
     backendProcess.on('error', (err) => {
       console.error(`[TARS] Failed to start the backend: ${err.message}`);
@@ -309,16 +326,7 @@ async function spawnBackend() {
 // or Ollama would keep holding the GPU after TARS quits.
 function stopBackend() {
   if (!backendProcess) return;
-  try {
-    if (IS_WIN) {
-      require('child_process').execFileSync('taskkill', ['/pid', String(backendProcess.pid), '/T', '/F'],
-        { stdio: 'ignore', windowsHide: true });
-    } else {
-      backendProcess.kill();
-    }
-  } catch {
-    // Already gone.
-  }
+  killTree(backendProcess);
   backendProcess = null;
 }
 
@@ -638,8 +646,6 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(async () => {
-    if (IS_MAC && app.dock) app.dock.hide();
-
     // From the installer: just the setup window, then exit with its result.
     if (process.argv.includes('--setup')) {
       const ok = await ensureSetup();
@@ -654,6 +660,12 @@ if (!gotTheLock) {
       return;
     }
     await askHomeCity();
+    // A Mac shows setup and the city question with a Dock icon (so they can be
+    // found and focused); the overlay itself lives in the menu bar.
+    if (IS_MAC && app.dock) app.dock.hide();
+    // Ask for the microphone up front, while the user is looking, rather than
+    // on the first "Hey TARS".
+    if (IS_MAC) systemPreferences.askForMediaAccess('microphone').catch(() => {});
 
     // Grant microphone access (voice input) but deny everything else.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {

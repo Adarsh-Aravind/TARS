@@ -49,7 +49,8 @@
         "from": "../installer",
         "to": "setup",
         "filter": [
-          "setup.ps1"
+          "setup.ps1",
+          "setup.sh"
         ]
       }
     ],
@@ -84,7 +85,27 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "target": "dmg"
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "minimumSystemVersion": "13.0",
+      "artifactName": "TARS-${version}-arm64.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "TARS listens for \"Hey TARS\" and your voice commands.",
+        "NSAppleEventsUsageDescription": "TARS controls apps when you ask: windows, keyboard, media and the browser."
+      }
+    },
+    "dmg": {
+      "title": "TARS ${version}"
     }
   },
   "dependencies": {
